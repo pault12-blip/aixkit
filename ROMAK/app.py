@@ -227,6 +227,26 @@ def solo():
         trace(f'solo.error:{e}', 0, 0)
         return f"solo error: {e}"
 
+@app.route('/save', methods=['POST'])
+def save():
+    try:
+        result = subprocess.run(
+            ['./save.pl'],
+            capture_output=True,
+            text=True,
+            cwd=BASE_DIR,
+        )
+
+        output = result.stdout
+        if result.stderr.strip():
+            output += '-----\n' + result.stderr
+        trace('save', 0, len(output.encode('utf-8')))
+        return output
+    except Exception as e:
+        trace(f'save.error:{e}', 0, 0)
+        return f"save error: {e}"
+
+
 @app.route('/clear', methods=['POST'])
 def clear():
     trace('clear', 0, 0)
