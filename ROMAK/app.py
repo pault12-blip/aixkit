@@ -6,6 +6,8 @@ import threading
 import glob
 import shutil
 from datetime import datetime
+import re
+from urllib.parse import parse_qs, quote
 
 app = Flask(__name__)
 CORS(app)
@@ -16,14 +18,12 @@ LAST_DIR = os.path.join(BASE_DIR, 'LAST')
 TRACE_PATH = os.path.join(BASE_DIR, 'trace.log')
 _trace_lock = threading.Lock()
 
-
-def trace(what, bytes_in=0, bytes_out=0):
+def trace(url, bytes_in=0, bytes_out=0):
     now = datetime.now()
-    line = f"{now:%Y-%m-%d} {now:%H:%M:%S} {what} {bytes_in} {bytes_out}\n"
+    line = f"{now:%Y-%m-%d} {now:%H:%M:%S} {url} {bytes_in} {bytes_out}\n"
     with _trace_lock:
         with open(TRACE_PATH, 'a') as fh:
             fh.write(line)
-
 
 def ensure_spool_dir():
     os.makedirs(SPOOL_DIR, exist_ok=True)
@@ -173,7 +173,6 @@ def pipe():
     rotate_spool()
     return piped
 
-
 @app.route('/poll', methods=['GET'])
 def poll():
     try:
@@ -191,42 +190,63 @@ def poll():
         return f"poll error: {e}"
 
 
-@app.route('/save', methods=['POST'])
-def save():
+@app.route('/solo', methods=['POST'])
+def solo():
     try:
+        raw = request.get_data(as_text=True)
+        params = parse_qs(raw, keep_blank_values=True)
+        content = params.get('content', [''])[0]
+        trace('solo.enter', len(content.encode('utf-8')), 0)
+
+        ensure_spool_dir()
+        for entry in os.listdir(SPOOL_DIR):
+            full_path = os.path.join(SPOOL_DIR, entry)
+            if os.path.isdir(full_path):
+                shutil.rmtree(full_path)
+            else:
+                os.remove(full_path)
+
+        input_path = os.path.join(SPOOL_DIR, 'input.in')
+        with open(input_path, 'w', encoding='utf-8') as fh:
+            fh.write(content)
+
         result = subprocess.run(
-            ['./save.pl'],
-            capture_output=True, text=True,
+            ['./solo.pl'],
+            capture_output=True,
+            text=True,
             cwd=BASE_DIR,
         )
+
         output = result.stdout
         if result.stderr.strip():
             output += '-----\n' + result.stderr
-        trace('save', 0, len(output.encode('utf-8')))
+
+        trace('solo', 0, len(output.encode('utf-8')))
         return output
     except Exception as e:
-        trace(f'save.error:{e}', 0, 0)
-        return f"save error: {e}"
-
+        trace(f'solo.error:{e}', 0, 0)
+        return f"solo error: {e}"
 
 @app.route('/clear', methods=['POST'])
 def clear():
     trace('clear', 0, 0)
     return ''
 
-
 @app.route('/lib', methods=['POST'])
 def lib():
     lib_dir = os.path.join(BASE_DIR, 'LIB')
     try:
-        files = sorted(os.listdir(lib_dir))
+        files = sorted(
+            os.listdir(lib_dir),
+            key=lambda name: os.path.getmtime(os.path.join(lib_dir, name)),
+            reverse=True
+        )
         out = '\n'.join(files)
         trace('lib', 0, len(out.encode('utf-8')))
         return out
     except Exception as e:
         trace(f'lib.error:{e}', 0, 0)
         return f"lib error: {e}"
-
 
 @app.route('/delete', methods=['POST'])
 def delete():
@@ -247,6 +267,21 @@ def delete():
     except Exception as e:
         trace(f'delete.error:{e}', bin_, 0)
         return f'delete error: {e}'
+
+
+@app.route('/find', methods=['POST', 'GET'])
+def find():
+    term = request.form.get('content') or request.args.get('content', '')
+    if not term:
+        return ('', 400)
+    try:
+        result = subprocess.run(
+            ['/u2/IDX/find-h.py', '/u2/ROMAK/LIB', term],
+            capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return ('timeout', 504)
+    return (result.stdout, 200, {'Content-Type': 'text/html; charset=utf-8'})
 
 
 if __name__ == '__main__':
